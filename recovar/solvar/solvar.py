@@ -53,14 +53,17 @@ class WHalfParametrization(NamedTuple):
 
     def apply_masking(self, volume_shape, volume_mask) -> "WHalfParametrization":
         """Apply a real-space volume mask."""
-        return WHalfParametrization(U=project_loading_to_mask(self.U, volume_shape, volume_mask), log_sqrt_eigenvalues=self.log_sqrt_eigenvalues)
+        masked_U = self.U * jnp.asarray(volume_mask, dtype=self.U.dtype).reshape(-1, 1)
+        return WHalfParametrization(U=masked_U, log_sqrt_eigenvalues=self.log_sqrt_eigenvalues)        
 
 
-def loadings_from_state(state: WHalfParametrization) -> jax.Array:
+def loadings_from_state(state: WHalfParametrization, volume_shape) -> jax.Array:
     """Reconstruct the half-Fourier loading matrix ``W = U * exp(log_sqrt_eigenvalues)``.
     """
-    scale = jnp.exp(state.log_sqrt_eigenvalues)
-    return state.U * scale[None, :]
+    rank = state.U.shape[1]
+    U_vol = (state.U.T * jnp.exp(state.log_sqrt_eigenvalues)[:, None]).reshape(rank, *volume_shape)
+    U_half = ftu.get_dft3_real(U_vol).reshape(rank, -1).T.astype(jnp.complex64)
+    return U_half
 
 
 def _state_from_loadings(W_half, volume_shape) -> WHalfParametrization:
@@ -68,9 +71,9 @@ def _state_from_loadings(W_half, volume_shape) -> WHalfParametrization:
     """
     U_real, eigenvalues, _ = ppca._orthonormalize_W_to_basis(W_half, volume_shape)
     rank = U_real.shape[0]
-    U_half = ftu.get_dft3_real(jnp.asarray(U_real)).reshape(rank, -1).T.astype(W_half.dtype)
-    log_sqrt_eigenvalues = 0.5 * jnp.log(jnp.asarray(eigenvalues, dtype=U_half.real.dtype))
-    return WHalfParametrization(U=U_half, log_sqrt_eigenvalues=log_sqrt_eigenvalues)
+    U_flat_real = jnp.asarray(U_real.reshape(rank, -1).T, dtype=jnp.float32)
+    log_sqrt_eigenvalues = 0.5 * jnp.log(jnp.asarray(eigenvalues, dtype=jnp.float32))
+    return WHalfParametrization(U=U_flat_real, log_sqrt_eigenvalues=log_sqrt_eigenvalues)    
 
 
 class TrainConfig(eqx.Module):
@@ -120,7 +123,7 @@ def _train_step(params: WHalfParametrization, opt_state: optax.OptState, batch: 
     def loss_for_params(params):
         masked_params = params.apply_masking(config.volume_shape, tensor_data.volume_mask) if config.project_mask else params
         return _batch_total_loss(
-            loadings_from_state(masked_params),
+            loadings_from_state(masked_params, config.volume_shape),
             tensor_data.W_prior_half,
             batch.images_half,
             tensor_data.mean_for_slicing,
@@ -146,8 +149,8 @@ def _train_step(params: WHalfParametrization, opt_state: optax.OptState, batch: 
     grad = jax.tree.map(jnp.conj, grad)
     updates, opt_state = config.optimizer.update(grad, opt_state, params, value=loss)
     params = optax.apply_updates(params, updates)
-    if config.project_mask:
-        params = params.apply_masking(config.volume_shape, tensor_data.volume_mask)
+    #if config.project_mask:
+    #    params = params.apply_masking(config.volume_shape, tensor_data.volume_mask)
     grad_norm = jnp.sqrt(sum(jnp.sum(jnp.abs(g) ** 2) for g in jax.tree.leaves(grad)))
     return params, opt_state, loss, grad_norm
 
@@ -450,7 +453,7 @@ class Trainer():
                 epoch_grad_norm += float(grad_norm)
                 epoch_batches += 1
 
-            W_current = loadings_from_state(params)
+            W_current = loadings_from_state(params, self.config.volume_shape)
             prior_loss = float(w_prior_quadratic(W_current, self.tensor_data.W_prior_half))
             row = {
                 "epoch": float(epoch),
@@ -494,13 +497,13 @@ class Trainer():
 def update_prior_from_halfsets(param_halfsets, dataset, mean_estimate, batch_size, volume_mask):
     volume_shape = dataset.volume_shape
     params = param_halfsets[0].apply_masking(volume_shape, volume_mask) if volume_mask is not None else param_halfsets[0]
-    W = loadings_from_state(params)
+    W = loadings_from_state(params, volume_shape)
     U_real, eigenvalues1, _ = ppca._orthonormalize_W_to_basis(W, volume_shape)
     rank = U_real.shape[0]
     U1 = ftu.get_dft3(jnp.asarray(U_real)).reshape(rank, -1).T
 
     params = param_halfsets[1].apply_masking(volume_shape, volume_mask) if volume_mask is not None else param_halfsets[1]
-    W = loadings_from_state(params)
+    W = loadings_from_state(params, volume_shape)
     U_real, eigenvalues2, _ = ppca._orthonormalize_W_to_basis(W, volume_shape)
     rank = U_real.shape[0]
     U2 = ftu.get_dft3(jnp.asarray(U_real)).reshape(rank, -1).T
@@ -620,7 +623,8 @@ def fit(
         trainer_halfsets.append(
             Trainer(
                 config=config,
-                tensor_data=tensor_data,
+                #For optimization over halfsets we don't impose a regularization
+                tensor_data=tensor_data._replace(W_prior_half=tensor_data.W_prior_half*jnp.inf),
                 gt_data=gt_data,
                 data_scale=n_total / batch_size,
                 metrics_logger=metrics_logger if i ==0 else None,
@@ -649,7 +653,7 @@ def fit(
         param_halfsets[0] = trainer.train(param_halfsets[0], n_epochs, experiment_dataset, batch_size)
 
     params = param_halfsets[0].apply_masking(config.volume_shape, tensor_data.volume_mask) if config.project_mask else param_halfsets[0]
-    W = loadings_from_state(params)
+    W = loadings_from_state(params, volume_shape)
     U_real, eigenvalues, _ = ppca._orthonormalize_W_to_basis(W, volume_shape)
     rank = U_real.shape[0]
     U_half = ftu.get_dft3_real(jnp.asarray(U_real)).reshape(rank, -1).T

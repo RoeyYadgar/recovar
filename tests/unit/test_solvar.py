@@ -159,7 +159,7 @@ def test_state_from_loadings_reconstructs_same_covariance():
     W_half = jnp.asarray(make_random_loading(volume_shape, rank, seed=3, init_scale=1.0))
 
     state = _state_from_loadings(W_half, volume_shape)
-    W_recon = loadings_from_state(state)
+    W_recon = loadings_from_state(state, volume_shape)
 
     cov_orig = np.asarray(W_half) @ np.asarray(W_half).conj().T
     cov_recon = np.asarray(W_recon) @ np.asarray(W_recon).conj().T
@@ -171,11 +171,11 @@ def test_state_from_loadings_u_is_orthonormal_in_real_space():
     rank = 3
     W_half = jnp.asarray(make_random_loading(volume_shape, rank, seed=4, init_scale=1.0))
     vol_size = int(np.prod(volume_shape))
-    half_shape = ftu.volume_shape_to_half_volume_shape(volume_shape)
 
     state = _state_from_loadings(W_half, volume_shape)
-    U_real = np.asarray(ftu.get_idft3_real(np.asarray(state.U).T.reshape(rank, *half_shape), volume_shape))
-    gram = U_real.reshape(rank, -1) @ U_real.reshape(rank, -1).T
+    # state.U is already real-space voxels, shape (vol_size, rank) -- no IDFT needed.
+    U_real = np.asarray(state.U)
+    gram = U_real.T @ U_real
     np.testing.assert_allclose(gram, np.eye(rank) / vol_size, rtol=1e-4, atol=1e-6)
 
 
