@@ -64,6 +64,43 @@ def test_solvar_mle_loss_matches_direct_woodbury_covariance():
     np.testing.assert_allclose(got, np.asarray(expected), rtol=1e-5, atol=1e-5)
 
 
+def _packed_spectra(real_images, image_shape):
+    """Centered Hermitian-packed spectra (rfft layout used by RECOVAR) of real images (..., H, W)."""
+    full = ftu.get_dft2(jnp.asarray(real_images))
+    packed = ftu.full_image_to_half_image(full, image_shape)
+    return np.asarray(full), np.asarray(packed)
+
+
+@pytest.mark.parametrize("objective", ["mle", "ls"])
+def test_solvar_losses_on_hermitian_packed_spectra_match_full_spectrum(objective):
+    """Half-spectrum sums must reproduce the full-spectrum inner products of real images."""
+    image_shape = (8, 8)
+    rng = np.random.default_rng(7)
+    y_img = rng.normal(size=(3,) + image_shape).astype(np.float32)
+    z_img = rng.normal(size=(3, 2) + image_shape).astype(np.float32)
+    y_full, y_half = _packed_spectra(y_img, image_shape)
+    z_full, z_half = _packed_spectra(z_img, image_shape)
+
+    got = np.asarray(
+        solvar_image_losses(
+            jnp.asarray(y_half.reshape(3, -1)), jnp.asarray(z_half.reshape(3, 2, -1)), image_shape, objective=objective
+        )
+    )
+
+    expected = []
+    for i in range(3):
+        Z = z_full[i].reshape(2, -1)
+        y = y_full[i].reshape(-1)
+        gram = (Z.conj() @ Z.T).real
+        b = (Z.conj() @ y).real
+        if objective == "mle":
+            M = gram + np.eye(2)
+            expected.append(-b @ np.linalg.solve(M, b) + np.linalg.slogdet(M)[1])
+        else:
+            expected.append(-2.0 * b @ b + np.sum(gram**2) + 2.0 * np.trace(gram))
+    np.testing.assert_allclose(got, np.asarray(expected), rtol=1e-4)
+
+
 def test_solvar_mle_loss_has_finite_gradient():
     image_shape = (4, 4)
     y = jnp.arange(24, dtype=jnp.float32).reshape(2, 12) / 20.0

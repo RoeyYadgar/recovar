@@ -216,8 +216,8 @@ def solvar_image_losses(centered_images, projected_basis, image_shape, *, object
         )
 
     weights = _half_image_weights(image_shape, centered_images.real.dtype)
-    gram = _weighted_gram(projected_basis, weights)
-    basis_image = _weighted_basis_image_inner(projected_basis, centered_images, weights)
+    gram = _weighted_gram(projected_basis, weights).real
+    basis_image = _weighted_basis_image_inner(projected_basis, centered_images, weights).real
     image_norm_sq = _weighted_norm_sq(centered_images, weights)
 
     if objective == "ls":
