@@ -20,8 +20,9 @@ import optax
 
 import recovar.core.fourier_transform_utils as ftu
 from recovar import core
-from recovar.core import linalg
+from recovar.core import linalg, padding
 from recovar.ppca import ppca, prior_estimation
+from recovar.reconstruction import relion_functions
 from recovar.ppca.w_regularization import w_prior_quadratic
 from recovar.simulation.synthetic_dataset import HeterogeneousVolumeDistribution
 from recovar.solvar import gt_metrics
@@ -30,6 +31,9 @@ from recovar.utils.metrics_logger import MetricsLogger, NullMetricsLogger
 logger = logging.getLogger(__name__)
 
 _OBJECTIVES = frozenset({"ls", "mle"})
+
+# The loadings are sliced from a grid this many times finer than the image grid (see loadings_for_slicing_from_states).
+SLICING_UPSAMPLING = 2
 
 
 @dataclass(frozen=True)
@@ -57,13 +61,32 @@ class WHalfParametrization(NamedTuple):
         return WHalfParametrization(U=masked_U, log_sqrt_eigenvalues=self.log_sqrt_eigenvalues)        
 
 
+def _real_space_loadings(state: WHalfParametrization, volume_shape) -> jax.Array:
+    rank = state.U.shape[1]
+    return (state.U.T * jnp.exp(state.log_sqrt_eigenvalues)[:, None]).reshape(rank, *volume_shape)
+
+
 def loadings_from_state(state: WHalfParametrization, volume_shape) -> jax.Array:
     """Reconstruct the half-Fourier loading matrix ``W = U * exp(log_sqrt_eigenvalues)``.
     """
-    rank = state.U.shape[1]
-    U_vol = (state.U.T * jnp.exp(state.log_sqrt_eigenvalues)[:, None]).reshape(rank, *volume_shape)
-    U_half = ftu.get_dft3_real(U_vol).reshape(rank, -1).T.astype(jnp.complex64)
+    U_vol = _real_space_loadings(state, volume_shape)
+    U_half = ftu.get_dft3_real(U_vol).reshape(U_vol.shape[0], -1).T.astype(jnp.complex64)
     return U_half
+
+
+def loadings_for_slicing_from_states(state: WHalfParametrization, volume_shape, upsampling_factor: int = SLICING_UPSAMPLING) -> jax.Array:
+    """Half-Fourier loadings on an ``upsampling_factor`` times finer grid, ready for trilinear slicing.
+
+    Same as :func:`loadings_from_state`, but the real-space loadings are first divided by the gridding correction
+    (the transform of the trilinear interpolator) and zero-padded, so ``linear_interp`` slices of the finer grid are
+    within 1% of the exact projection instead of 7-9%. See docs/math/solvar_projection_operator.md.
+    """
+    U_vol = _real_space_loadings(state, volume_shape)
+    box = volume_shape[0]
+    dtype = U_vol.dtype
+    U_vol = jax.vmap(lambda v: relion_functions.griddingCorrect_square(v, box, upsampling_factor, order=1)[0])(U_vol)
+    U_vol = jax.vmap(padding.pad_volume_spatial_domain, in_axes=(0, None))(U_vol.astype(dtype), box * (upsampling_factor - 1))
+    return ftu.get_dft3_real(U_vol).reshape(U_vol.shape[0], -1).T.astype(jnp.result_type(dtype, jnp.complex64))
 
 
 def _state_from_loadings(W_half, volume_shape) -> WHalfParametrization:
@@ -124,6 +147,7 @@ def _train_step(params: WHalfParametrization, opt_state: optax.OptState, batch: 
         masked_params = params.apply_masking(config.volume_shape, tensor_data.volume_mask) if config.project_mask else params
         return _batch_total_loss(
             loadings_from_state(masked_params, config.volume_shape),
+            loadings_for_slicing_from_states(masked_params, config.volume_shape),
             tensor_data.W_prior_half,
             batch.images_half,
             tensor_data.mean_for_slicing,
@@ -242,7 +266,7 @@ def solvar_image_losses(centered_images, projected_basis, image_shape, *, object
 
 
 def _prepare_batch(
-    W_half,
+    W_slicing_half,
     images_half,
     mean_for_slicing,
     ctf_params,
@@ -270,10 +294,10 @@ def _prepare_batch(
     )
     centered = images_half - projected_mean * ctf_half
     projected_basis = ppca.batch_over_vol_slice_volume_half(
-        W_half,
+        W_slicing_half,
         rotation_matrices,
         image_shape,
-        volume_shape,
+        tuple(SLICING_UPSAMPLING * s for s in volume_shape),
         disc_type,
     )
     projected_basis = projected_basis * ctf_half[:, None, :]
@@ -282,6 +306,7 @@ def _prepare_batch(
 
 def _batch_total_loss(
     W_half,
+    W_slicing_half,
     W_prior_half,
     images_half,
     mean_for_slicing,
@@ -299,7 +324,7 @@ def _batch_total_loss(
     data_scale,
 ):
     centered, projected_basis = _prepare_batch(
-        W_half,
+        W_slicing_half,
         images_half,
         mean_for_slicing,
         ctf_params,

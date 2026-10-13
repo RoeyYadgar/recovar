@@ -57,6 +57,14 @@ def _pixel_frequencies(image_shape, half_image=False):
         return ftu.get_k_coordinate_of_each_pixel(image_shape, voxel_size=1, scaled=False)
 
 
+def _upsampling_factor(volume_size, image_size):
+    """Frequency-lattice refinement of a zero-padded volume relative to the image grid (the CUDA kernel's ``upsampling``).
+
+    Volumes whose size is not a multiple of the image size (e.g. a volume larger than cropped images) keep the unscaled lattice.
+    """
+    return volume_size // image_size if volume_size % image_size == 0 else 1
+
+
 def _rotate_plane_coords(k2d, rotation_matrix):
     """Rotate 2D frequency coordinates to 3D.
 
@@ -339,7 +347,7 @@ def project(vol, rotations, image_shape, volume_shape, order=1, half_volume=Fals
         order: 0 (nearest) or 1 (trilinear)
         half_volume: if True, vol is kz ≥ 0 half-volume
         half_image: if True, output is rfft-packed ``(n, H*(W//2+1))``
-        max_r: optional spherical frequency cutoff (in grid units)
+        max_r: optional spherical frequency cutoff (in image frequency units)
 
     Returns:
         Images: ``(n_images, n_pixels)`` complex
@@ -355,9 +363,10 @@ def project(vol, rotations, image_shape, volume_shape, order=1, half_volume=Fals
     vol = jnp.asarray(vol).reshape(vol_shape)
     rotations = jnp.asarray(rotations)
 
-    pixel_freqs = _pixel_frequencies(image_shape, half_image=half_image)
+    upsampling = _upsampling_factor(N0, H)
+    pixel_freqs = upsampling * _pixel_frequencies(image_shape, half_image=half_image)
     center = jnp.array([N0 // 2, N1 // 2, N2 // 2], dtype=jnp.float32)
-    max_r2 = float(max_r * max_r) if max_r is not None else None
+    max_r2 = float((upsampling * max_r) ** 2) if max_r is not None else None
 
     # vmap over images
     def _proj_one(rot):
@@ -633,7 +642,7 @@ def backproject(
             full-volume backprojection restricted to the stored voxels (the
             reconstruction convention)
         half_image: if True, input images are rfft-packed
-        max_r: optional spherical frequency cutoff
+        max_r: optional spherical frequency cutoff (in image frequency units)
         hermitian_fold: with ``half_volume``, fold each kz < 0 voxel onto its
             Hermitian partner instead (the exact transpose of
             ``half_volume_to_full_volume``; interior kz carries twice the
@@ -654,9 +663,10 @@ def backproject(
 
     imgs = jnp.asarray(imgs)
     rotations = jnp.asarray(rotations)
-    pixel_freqs = _pixel_frequencies(image_shape, half_image=half_image)
+    upsampling = _upsampling_factor(N0, H)
+    pixel_freqs = upsampling * _pixel_frequencies(image_shape, half_image=half_image)
     center = jnp.array([N0 // 2, N1 // 2, N2 // 2], dtype=jnp.float32)
-    max_r2 = float(max_r * max_r) if max_r is not None else None
+    max_r2 = float((upsampling * max_r) ** 2) if max_r is not None else None
 
     # Pre-compute image-independent data for half_image conjugate scatter.
     # These arrays depend only on image_shape, not on the rotation or pixel

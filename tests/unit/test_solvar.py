@@ -11,7 +11,12 @@ from recovar.commands import pipeline
 import recovar.core.fourier_transform_utils as ftu
 from recovar.core import linalg
 from recovar.ppca.w_regularization import w_prior_precision, w_prior_quadratic
+from recovar.ppca import ppca
+from recovar.reconstruction import relion_functions
 from recovar.solvar.solvar import (
+    WHalfParametrization,
+    _real_space_loadings,
+    loadings_for_slicing_from_states,
     _state_from_loadings,
     loadings_from_state,
     make_loading_from_basis,
@@ -216,3 +221,35 @@ def test_state_from_loadings_u_is_orthonormal_in_real_space():
     np.testing.assert_allclose(gram, np.eye(rank) / vol_size, rtol=1e-4, atol=1e-6)
 
 
+
+
+
+def _upsampled_vs_gridding_corrected_slices(dtype):
+    volume_shape = (8, 8, 8)
+    rank = 2
+    state = _state_from_loadings(jnp.asarray(make_random_loading(volume_shape, rank, seed=5, init_scale=1.0)), volume_shape)
+    state = WHalfParametrization(U=state.U.astype(dtype), log_sqrt_eigenvalues=state.log_sqrt_eigenvalues.astype(dtype))
+    rotation = jnp.eye(3, dtype=dtype)[None]
+
+    upsampled = loadings_for_slicing_from_states(state, volume_shape)
+    assert upsampled.shape == (16 * 16 * 9, rank)
+    got = ppca.batch_over_vol_slice_volume_half(upsampled, rotation, (8, 8), (16, 16, 16), "linear_interp")
+
+    real = _real_space_loadings(state, volume_shape)
+    corrected = jnp.stack([relion_functions.griddingCorrect_square(v, 8, 2, order=1)[0] for v in real]).astype(dtype)
+    plain = ftu.get_dft3_real(corrected).reshape(rank, -1).T
+    expected = ppca.batch_over_vol_slice_volume_half(plain, rotation, (8, 8), volume_shape, "linear_interp")
+    return np.asarray(got), np.asarray(expected)
+
+
+def test_loadings_for_slicing_sample_the_gridding_corrected_loadings_on_a_finer_lattice():
+    """At identity rotation image frequencies are lattice points of both grids, so slices of the upsampled loadings
+    must equal slices of the gridding-corrected loadings on the original grid. Float32 test."""
+    got, expected = _upsampled_vs_gridding_corrected_slices(np.float32)
+    np.testing.assert_allclose(got, expected, rtol=1e-3, atol=1e-5)
+
+
+def test_loadings_for_slicing_sample_the_gridding_corrected_loadings_on_a_finer_lattice_f64():
+    """Float64 companion: proves the float32 gap above is rounding noise."""
+    got, expected = _upsampled_vs_gridding_corrected_slices(np.float64)
+    np.testing.assert_allclose(got, expected, rtol=1e-8, atol=1e-10)
