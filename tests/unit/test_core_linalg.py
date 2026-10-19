@@ -184,6 +184,30 @@ class TestHalfSpectrumWeights:
             linalg.half_spectrum_last_axis_weights(0)
 
 
+class TestHalfSpectrumWeightsOverGrid:
+    @pytest.mark.parametrize("full_shape", [(8, 8, 8), (7, 7, 7), (6, 8), (5, 7), (4,)])
+    def test_flat_layout_and_total_multiplicity(self, full_shape):
+        w = linalg.half_spectrum_weights(full_shape)
+        half_shape = full_shape[:-1] + (full_shape[-1] // 2 + 1,)
+        assert w.shape == (int(np.prod(half_shape)),)
+        # every bin of the full spectrum is represented exactly once
+        assert float(w.sum()) == int(np.prod(full_shape))
+        # the packed axis varies fastest and carries the last-axis weights
+        np.testing.assert_array_equal(
+            np.asarray(w).reshape(half_shape)[(0,) * (len(full_shape) - 1)],
+            np.asarray(linalg.half_spectrum_last_axis_weights(full_shape[-1])),
+        )
+
+    @pytest.mark.parametrize("full_shape", [(8, 8, 8), (7, 7, 7), (6, 8), (5, 7)])
+    def test_weighted_half_power_equals_full_power(self, full_shape):
+        """Independent numpy reference: Parseval over the packed rfftn half equals the sum over the full fftn."""
+        a = np.random.default_rng(0).normal(size=full_shape)
+        w = np.asarray(linalg.half_spectrum_weights(full_shape, dtype=jnp.float64))
+        np.testing.assert_allclose(
+            np.sum(w * np.abs(np.fft.rfftn(a).reshape(-1)) ** 2), np.sum(np.abs(np.fft.fftn(a)) ** 2), rtol=1e-12
+        )
+
+
 # ---------------------------------------------------------------------------
 # broadcast_dot / broadcast_outer
 # ---------------------------------------------------------------------------

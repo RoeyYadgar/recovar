@@ -272,6 +272,29 @@ def rfft2_hermitian_weights(image_shape, dtype=jnp.float32):
     return jnp.tile(w1d, H)
 
 
+def half_spectrum_weights(full_shape, dtype=jnp.float32):
+    """Hermitian multiplicities of a packed real-FFT half spectrum of any dimension.
+
+    For a Hermitian-symmetric array ``A`` of shape ``full_shape`` (an image or a volume) stored as its packed
+    half ``(*full_shape[:-1], full_shape[-1] // 2 + 1)``, the weighted sum over the half equals the sum over
+    the full spectrum::
+
+        sum_{k in half} w[k] * f(A[k])  ==  sum_{k in full} f(A[k])     (f even under conjugation, e.g. |.|^2)
+
+    Built from :func:`half_spectrum_last_axis_weights`, tiled over the leading axes. Unlike
+    :func:`rfft2_hermitian_weights` these are the weights themselves (not their square root).
+
+    Args:
+        full_shape (tuple[int, ...]): shape of the full spectrum, e.g. ``(H, W)`` or ``(N, N, N)``.
+        dtype (numpy.typing.DTypeLike): dtype for the returned array (default float32).
+
+    Returns:
+        weights (jax.Array): shape ``(prod(half_shape),)``, flat in C order, values in ``{1, 2}``.
+    """
+    full_shape = tuple(int(s) for s in full_shape)
+    return jnp.tile(half_spectrum_last_axis_weights(full_shape[-1], dtype=dtype), int(np.prod(full_shape[:-1])))
+
+
 def _coerce_half_grid(arr, full_shape, name):
     full_shape = tuple(int(s) for s in full_shape)
     if len(full_shape) == 2:

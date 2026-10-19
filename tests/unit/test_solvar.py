@@ -157,6 +157,42 @@ def test_w_prior_regularization_helper_matches_ppca_convention():
     np.testing.assert_allclose(np.asarray(w_prior_quadratic(W, W_prior)), np.asarray(expected_quad))
 
 
+def _half_vs_full_volume_prior_quadratic(dtype):
+    """Half-volume prior quadratic with and without ``volume_shape`` and the sum over the expanded full volume."""
+    box, rank = 8, 3
+    volume_shape = (box,) * 3
+    vols = jnp.asarray(np.random.default_rng(4).normal(size=(rank,) + volume_shape).astype(dtype))
+    W_half = ftu.get_dft3_real(vols).reshape(rank, -1).T
+    W_full = jnp.stack([ftu.get_dft3(v).reshape(-1) for v in vols], axis=1)
+    radial = jnp.asarray(ftu.get_grid_of_radial_distances(volume_shape, scaled=False)).astype(dtype).reshape(-1)
+    prior_full = 1.0 / (1.0 + radial)
+    prior_half = ftu.full_volume_to_half_volume(prior_full, volume_shape)
+
+    weighted = w_prior_quadratic(W_half, prior_half[:, None], volume_shape=volume_shape)
+    unweighted = w_prior_quadratic(W_half, prior_half[:, None])
+    full = w_prior_quadratic(W_full, prior_full[:, None])
+    return float(weighted), float(unweighted), float(full)
+
+
+def test_w_prior_quadratic_volume_shape_gives_the_full_volume_sum():
+    """Without ``volume_shape`` the half volume counts each Hermitian pair once, about half the full-volume penalty the
+    half-spectrum data term is balanced against. Float32 test: tolerance limited by single precision."""
+    weighted, _, full = _half_vs_full_volume_prior_quadratic(np.float32)
+    np.testing.assert_allclose(weighted, full, rtol=1e-5)
+
+
+def test_w_prior_quadratic_volume_shape_gives_the_full_volume_sum_f64():
+    """Float64 companion: proves the float32 gap above is rounding noise, and pins the size of the unweighted shortfall."""
+    weighted, unweighted, full = _half_vs_full_volume_prior_quadratic(np.float64)
+    np.testing.assert_allclose(weighted, full, rtol=1e-12)
+    assert 0.4 < unweighted / full < 0.7
+
+
+def test_w_prior_quadratic_volume_shape_rejects_a_mismatched_row_count():
+    with pytest.raises(ValueError, match="rows"):
+        w_prior_quadratic(jnp.ones((5, 2)), jnp.ones((5, 1)), volume_shape=(4, 4, 4))
+
+
 def test_pipeline_solvar_cli_plumbing():
     parser = pipeline.add_args(argparse.ArgumentParser())
     args = parser.parse_args(

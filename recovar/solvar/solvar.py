@@ -339,7 +339,7 @@ def _batch_total_loss(
         disc_type,
     )
     data_loss = jnp.sum(solvar_image_losses(centered, projected_basis, image_shape, objective=objective))
-    prior_loss = w_prior_quadratic(W_half, W_prior_half)
+    prior_loss = w_prior_quadratic(W_half, W_prior_half, volume_shape=volume_shape)
     return data_scale * data_loss + prior_loss
 
 
@@ -479,7 +479,7 @@ class Trainer():
                 epoch_batches += 1
 
             W_current = loadings_from_state(params, self.config.volume_shape)
-            prior_loss = float(w_prior_quadratic(W_current, self.tensor_data.W_prior_half))
+            prior_loss = float(w_prior_quadratic(W_current, self.tensor_data.W_prior_half, volume_shape=self.volume_shape))
             row = {
                 "epoch": float(epoch),
                 "loss_mean_batch_estimate": epoch_loss / max(epoch_batches, 1),
@@ -566,7 +566,9 @@ def fit(
     The optimized objective is the paper's low-rank data term plus the same
     PPCA loading prior used by :mod:`recovar.ppca`: the full-data data loss is
     estimated from each mini-batch and ``sum |W|^2/(W_prior+floor)`` is added
-    once per update.
+    once per update. ``W`` is stored as a packed half volume, so the sum is
+    weighted by Hermitian multiplicities (``w_prior_quadratic(..., volume_shape=...)``)
+    to equal the full-volume sum, consistent with the half-spectrum data term.
     """
 
     del seed  # Reserved for future shuffled data iteration.
