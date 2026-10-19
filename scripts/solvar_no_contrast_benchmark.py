@@ -19,19 +19,17 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from recovar import utils
-from recovar.ppca import compare_covariance_vs_ppca_pipeline as compare
+from recovar.output import metrics
 from recovar.simulation import synthetic_dataset
 
+from scripts import solvar_benchmark_scoring as scoring
 from scripts.prepare_cryobench_pdb_multiclass_relion_parity_benchmark import prepare_benchmark
 
 
 DEFAULT_CRYOBENCH_ROOT = Path("/home/mg6942/mytigress/cryobench2")
 DEFAULT_RESULTS_ROOT = Path("/projects/CRYOEM/singerlab/mg6942/solvar_no_contrast_benchmark")
 DEFAULT_DATASETS = ("Ribosembly", "IgG-1D", "IgG-RL", "Tomotwin-100")
-METHODS = ("covariance", "solvar-ls", "solvar-mle")
-compare.METHOD_ORDER = METHODS
-compare.METHOD_LABELS.update({"solvar-ls": "SOLVAR LS", "solvar-mle": "SOLVAR MLE"})
-compare.METHOD_COLORS.update({"solvar-ls": "#9467bd", "solvar-mle": "#2ca02c"})
+METHODS = scoring.METHOD_ORDER
 
 
 def _run_name(dataset: str, grid_size: int, n_images: int, noise_level: float, zdim: int, seed: int) -> str:
@@ -65,7 +63,7 @@ def _prepare_dataset(args, dataset: str) -> dict:
         seed=args.seed,
         force_volumes=args.force_volumes,
     )
-    halfsets_path = compare.ensure_halfsets(str(run_root), args.n_images, args.seed)
+    halfsets_path = scoring.ensure_halfsets(str(run_root), args.n_images, args.seed)
     return {"dataset": dataset, "run_root": str(run_root), "sim_dir": str(sim_dir), "halfsets_path": halfsets_path}
 
 
@@ -205,7 +203,7 @@ def run_methods(
     for spec in manifest["method_specs"]:
         result_params = Path(spec["result_dir"]) / "model" / "params.pkl"
         if result_params.exists() and not force:
-            runtimes[spec["method"]] = compare._read_runtime_seconds(spec["result_dir"])
+            runtimes[spec["method"]] = scoring.read_runtime_seconds(spec["result_dir"])
             continue
         started = time.time()
         with open(spec["log_path"], "w", encoding="utf-8") as log_fh:
@@ -230,7 +228,7 @@ def score_run(args, manifest: dict, runtimes: dict[str, float | None] | None = N
     for spec in manifest["method_specs"]:
         params_path = Path(spec["result_dir"]) / "model" / "params.pkl"
         if params_path.exists():
-            scores[spec["method"]] = compare.score_pipeline_output(
+            scores[spec["method"]] = scoring.score_pipeline_output(
                 spec["result_dir"],
                 str(Path(spec["result_dir"]).parent),
                 gt_results,
@@ -241,7 +239,7 @@ def score_run(args, manifest: dict, runtimes: dict[str, float | None] | None = N
     plot_error = None
     if scores:
         try:
-            plot_paths = compare.write_comparison_plots(manifest["run_root"], scores, args.zdim)
+            plot_paths = scoring.write_comparison_plots(manifest["run_root"], scores, args.zdim)
         except Exception as exc:  # Plotting should not invalidate benchmark metrics.
             plot_error = f"{type(exc).__name__}: {exc}"
     summary = {
@@ -266,7 +264,7 @@ def score_run(args, manifest: dict, runtimes: dict[str, float | None] | None = N
 
 def _build_metric_context(gt_results, sim_info: dict, volume_shape: tuple[int, int, int], zdim: int) -> dict:
     gt_mean = np.asarray(gt_results.get_mean())
-    gt_union_soft_mask, gt_union_binary_mask = compare.metrics.make_union_gt_mask_from_hvd(gt_results, volume_shape)
+    gt_union_soft_mask, gt_union_binary_mask = metrics.make_union_gt_mask_from_hvd(gt_results, volume_shape)
     random_svd_pcs = max(20, int(zdim)) + 1
     u_gt_real, s_gt_real, _ = gt_results.get_vol_svd(
         contrasted=False,
