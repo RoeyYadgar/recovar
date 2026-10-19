@@ -558,6 +558,16 @@ def add_args(parser: argparse.ArgumentParser):
         help="Disable real-space mask projection after each SOLVAR update.",
     )
     adv.add_argument(
+        "--solvar-slicing-upsampling",
+        dest="solvar_slicing_upsampling",
+        type=int,
+        default=1,
+        help=(
+            "SOLVAR slices the loadings from a grid this many times finer than the image grid. 1 slices them as they "
+            "are; larger factors grid-correct and zero-pad them first (2 matches native SOLVAR's discretization)."
+        ),
+    )
+    adv.add_argument(
         "--solvar-gt-data",
         dest="solvar_gt_data",
         type=os.path.abspath,
@@ -1444,6 +1454,7 @@ def _run_solvar_refinement(
         gradient_clip_norm=float(getattr(args, "solvar_gradient_clip_norm", 0.0)),
         volume_mask=np.asarray(focus_mask, dtype=np.float32),
         project_mask=bool(getattr(args, "solvar_mask_projection", True)),
+        slicing_upsampling=int(getattr(args, "solvar_slicing_upsampling", 1)),
         disc_type_mean="cubic",
         disc_type="linear_interp",
         gt_data=gt_data if gt_data_info is not None else None,
@@ -2026,6 +2037,7 @@ def standard_recovar_pipeline(args):
                 "batch_size": int(getattr(args, "solvar_batch_size", 200)),
                 "warm_start_n_pcs": solvar_result["warm_start_n_pcs"],
                 "mask_projection": bool(getattr(args, "solvar_mask_projection", True)),
+                "slicing_upsampling": int(getattr(args, "solvar_slicing_upsampling", 1)),
                 "embedding_source": solvar_result["embedding_source"],
             }
         else:

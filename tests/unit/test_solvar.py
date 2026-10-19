@@ -18,6 +18,7 @@ from recovar.solvar.solvar import (
     _real_space_loadings,
     loadings_for_slicing_from_states,
     _state_from_loadings,
+    fit,
     loadings_from_state,
     make_loading_from_basis,
     make_random_loading,
@@ -267,7 +268,7 @@ def _upsampled_vs_gridding_corrected_slices(dtype):
     state = WHalfParametrization(U=state.U.astype(dtype), log_sqrt_eigenvalues=state.log_sqrt_eigenvalues.astype(dtype))
     rotation = jnp.eye(3, dtype=dtype)[None]
 
-    upsampled = loadings_for_slicing_from_states(state, volume_shape)
+    upsampled = loadings_for_slicing_from_states(state, volume_shape, 2)
     assert upsampled.shape == (16 * 16 * 9, rank)
     got = ppca.batch_over_vol_slice_volume_half(upsampled, rotation, (8, 8), (16, 16, 16), "linear_interp")
 
@@ -289,3 +290,23 @@ def test_loadings_for_slicing_sample_the_gridding_corrected_loadings_on_a_finer_
     """Float64 companion: proves the float32 gap above is rounding noise."""
     got, expected = _upsampled_vs_gridding_corrected_slices(np.float64)
     np.testing.assert_allclose(got, expected, rtol=1e-8, atol=1e-10)
+
+
+def test_loadings_for_slicing_with_unit_upsampling_are_the_loadings_as_they_are():
+    volume_shape = (8, 8, 8)
+    state = _state_from_loadings(jnp.asarray(make_random_loading(volume_shape, 2, seed=6, init_scale=1.0)), volume_shape)
+    plain = np.asarray(loadings_from_state(state, volume_shape))
+    np.testing.assert_array_equal(np.asarray(loadings_for_slicing_from_states(state, volume_shape)), plain)
+    np.testing.assert_array_equal(np.asarray(loadings_for_slicing_from_states(state, volume_shape, 1)), plain)
+
+
+def test_pipeline_solvar_slicing_upsampling_cli_defaults_to_one():
+    required = ["particles.mrcs", "-o", "out", "--mask", "sphere", "--poses", "poses.pkl", "--ctf", "ctf.pkl", "--use-solvar"]
+    parser = pipeline.add_args(argparse.ArgumentParser())
+    assert parser.parse_args(required).solvar_slicing_upsampling == 1
+    assert parser.parse_args(required + ["--solvar-slicing-upsampling", "2"]).solvar_slicing_upsampling == 2
+
+
+def test_fit_rejects_a_nonpositive_slicing_upsampling():
+    with pytest.raises(ValueError, match="slicing_upsampling"):
+        fit(SimpleNamespace(), None, 2, None, slicing_upsampling=0)

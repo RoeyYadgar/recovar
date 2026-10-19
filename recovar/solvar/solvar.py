@@ -32,9 +32,6 @@ logger = logging.getLogger(__name__)
 
 _OBJECTIVES = frozenset({"ls", "mle"})
 
-# The loadings are sliced from a grid this many times finer than the image grid (see loadings_for_slicing_from_states).
-SLICING_UPSAMPLING = 2
-
 
 @dataclass(frozen=True)
 class SolvarFitResult:
@@ -74,13 +71,16 @@ def loadings_from_state(state: WHalfParametrization, volume_shape) -> jax.Array:
     return U_half
 
 
-def loadings_for_slicing_from_states(state: WHalfParametrization, volume_shape, upsampling_factor: int = SLICING_UPSAMPLING) -> jax.Array:
+def loadings_for_slicing_from_states(state: WHalfParametrization, volume_shape, upsampling_factor: int = 1) -> jax.Array:
     """Half-Fourier loadings on an ``upsampling_factor`` times finer grid, ready for trilinear slicing.
 
-    Same as :func:`loadings_from_state`, but the real-space loadings are first divided by the gridding correction
-    (the transform of the trilinear interpolator) and zero-padded, so ``linear_interp`` slices of the finer grid are
-    within 1% of the exact projection instead of 7-9%. See docs/math/solvar_projection_operator.md.
+    With ``upsampling_factor=1`` these are the loadings as they are (:func:`loadings_from_state`). For larger factors
+    the real-space loadings are first divided by the gridding correction (the transform of the trilinear
+    interpolator) and zero-padded, so ``linear_interp`` slices of the finer grid are within 1% of the exact projection
+    instead of 7-9%. See docs/math/solvar_projection_operator.md.
     """
+    if upsampling_factor == 1:
+        return loadings_from_state(state, volume_shape)
     U_vol = _real_space_loadings(state, volume_shape)
     box = volume_shape[0]
     dtype = U_vol.dtype
@@ -113,6 +113,7 @@ class TrainConfig(eqx.Module):
     disc_type: str = eqx.field(static=True)
     objective: str = eqx.field(static=True)
     project_mask: bool = eqx.field(static=True)
+    slicing_upsampling: int = eqx.field(static=True)
     optimizer: optax.GradientTransformation = eqx.field(static=True)
 
 
@@ -147,7 +148,7 @@ def _train_step(params: WHalfParametrization, opt_state: optax.OptState, batch: 
         masked_params = params.apply_masking(config.volume_shape, tensor_data.volume_mask) if config.project_mask else params
         return _batch_total_loss(
             loadings_from_state(masked_params, config.volume_shape),
-            loadings_for_slicing_from_states(masked_params, config.volume_shape),
+            loadings_for_slicing_from_states(masked_params, config.volume_shape, config.slicing_upsampling),
             tensor_data.W_prior_half,
             batch.images_half,
             tensor_data.mean_for_slicing,
@@ -157,6 +158,7 @@ def _train_step(params: WHalfParametrization, opt_state: optax.OptState, batch: 
             batch.noise_variance_half,
             config.image_shape,
             config.volume_shape,
+            config.slicing_upsampling,
             batch.voxel_size,
             config.ctf_evaluator,
             config.disc_type_mean,
@@ -275,6 +277,7 @@ def _prepare_batch(
     noise_variance_half,
     image_shape,
     volume_shape,
+    slicing_upsampling,
     voxel_size,
     ctf_evaluator,
     disc_type_mean,
@@ -297,7 +300,7 @@ def _prepare_batch(
         W_slicing_half,
         rotation_matrices,
         image_shape,
-        tuple(SLICING_UPSAMPLING * s for s in volume_shape),
+        tuple(slicing_upsampling * s for s in volume_shape),
         disc_type,
     )
     projected_basis = projected_basis * ctf_half[:, None, :]
@@ -316,6 +319,7 @@ def _batch_total_loss(
     noise_variance_half,
     image_shape,
     volume_shape,
+    slicing_upsampling,
     voxel_size,
     ctf_evaluator,
     disc_type_mean,
@@ -333,6 +337,7 @@ def _batch_total_loss(
         noise_variance_half,
         image_shape,
         volume_shape,
+        slicing_upsampling,
         voxel_size,
         ctf_evaluator,
         disc_type_mean,
@@ -554,6 +559,7 @@ def fit(
     log_eigenvalue_lr_factor: float = 100.0,
     volume_mask=None,
     project_mask: bool = True,
+    slicing_upsampling: int = 1,
     disc_type_mean: str = "cubic",
     disc_type: str = "linear_interp",
     seed: int | None = None,
@@ -569,6 +575,9 @@ def fit(
     once per update. ``W`` is stored as a packed half volume, so the sum is
     weighted by Hermitian multiplicities (``w_prior_quadratic(..., volume_shape=...)``)
     to equal the full-volume sum, consistent with the half-spectrum data term.
+
+    ``slicing_upsampling`` is the factor by which the grid the loadings are sliced from is finer than the image grid
+    (see :func:`loadings_for_slicing_from_states`): 1 slices them as they are, 2 matches native SOLVAR.
     """
 
     del seed  # Reserved for future shuffled data iteration.
@@ -579,6 +588,8 @@ def fit(
         raise ValueError(f"n_epochs must be positive, got {n_epochs}")
     if int(batch_size) <= 0:
         raise ValueError(f"batch_size must be positive, got {batch_size}")
+    if int(slicing_upsampling) < 1:
+        raise ValueError(f"slicing_upsampling must be a positive integer, got {slicing_upsampling}")
 
     halfset_datasets = ppca._materialize_halfsets(experiment_dataset)
     volume_shape = tuple(int(s) for s in experiment_dataset.volume_shape)
@@ -613,6 +624,7 @@ def fit(
         disc_type=disc_type,
         objective=objective,
         project_mask=project_mask,
+        slicing_upsampling=int(slicing_upsampling),
         optimizer=optimizer,
     )
 
