@@ -23,7 +23,7 @@ from recovar.output import metrics
 from recovar.simulation import synthetic_dataset
 
 from scripts import solvar_benchmark_scoring as scoring
-from scripts.prepare_cryobench_pdb_multiclass_relion_parity_benchmark import prepare_benchmark
+from scripts import solvar_benchmark_simulation as simulation
 
 
 DEFAULT_CRYOBENCH_ROOT = Path("/home/mg6942/mytigress/cryobench2")
@@ -47,14 +47,13 @@ def _prepare_dataset(args, dataset: str) -> dict:
     pdb_dir = args.cryobench_root / dataset / "pdbs"
     if not pdb_dir.is_dir():
         raise FileNotFoundError(f"missing CryoBench PDB directory: {pdb_dir}")
-    prepare_benchmark(
+    simulation.prepare_benchmark(
         sim_dir,
         pdb_dir=pdb_dir,
         n_images=args.n_images,
         grid_size=args.grid_size,
         voxel_size=args.voxel_size,
         noise_level=args.noise_level,
-        init_radius=args.init_radius,
         pdb_bfactor=args.pdb_bfactor,
         relion_normalize=False,
         streaming_mmap=args.streaming_mmap,
@@ -297,7 +296,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--zdim", type=int, default=10)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--voxel-size", type=float, default=None)
-    parser.add_argument("--init-radius", type=int, default=10)
     parser.add_argument("--pdb-bfactor", type=float, default=80.0)
     parser.add_argument("--sim-disc-type", choices=["nufft", "linear_interp", "pdb"], default="nufft")
     parser.add_argument("--streaming-mmap", action="store_true")
