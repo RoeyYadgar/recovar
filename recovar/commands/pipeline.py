@@ -500,10 +500,11 @@ def add_args(parser: argparse.ArgumentParser):
         help="Single latent dimension to use when --use-solvar is enabled. Defaults to the first --zdim value.",
     )
     adv.add_argument(
-        "--solvar-split-halfsets",
+        "--solvar-no-halfset-split",
         dest="solvar_split_halfsets",
-        action="store_true",
-        help="Split half-sets for SOLVAR training.",
+        action="store_false",
+        default=True,
+        help="Disable half-sets splitting for SOLVAR training.",
     )    
     adv.add_argument(
         "--solvar-learning-rate",
@@ -1424,7 +1425,7 @@ def _run_solvar_refinement(
         dataset.volume_shape,
         batch_size,
     )
-    solvar_batch_size = int(getattr(args, "solvar_batch_size", 200))
+    solvar_batch_size = int(getattr(args, "solvar_batch_size", 1024))
     if solvar_batch_size <= 0:
         solvar_batch_size = int(batch_size)
 
@@ -1446,11 +1447,11 @@ def _run_solvar_refinement(
         W_prior=prior_info["W_prior"],
         W_initial=W_initial,
         objective=objective,
-        split_halfsets=bool(getattr(args, "solvar_split_halfsets", False)),
+        split_halfsets=bool(getattr(args, "solvar_split_halfsets", True)),
         n_epochs=int(getattr(args, "solvar_iters", 40)),
         batch_size=solvar_batch_size,
         metrics_logger=metrics_logger,
-        learning_rate=float(getattr(args, "solvar_learning_rate", 1e-6)),
+        learning_rate=float(getattr(args, "solvar_learning_rate", 1e-4)),
         gradient_clip_norm=float(getattr(args, "solvar_gradient_clip_norm", 0.0)),
         volume_mask=np.asarray(focus_mask, dtype=np.float32),
         project_mask=bool(getattr(args, "solvar_mask_projection", True)),
@@ -2033,8 +2034,8 @@ def standard_recovar_pipeline(args):
                 "init_mode": solvar_init_mode,
                 "prior_mode": solvar_result["prior_mode"],
                 "iters": int(getattr(args, "solvar_iters", 40)),
-                "learning_rate": float(getattr(args, "solvar_learning_rate", 1e-6)),
-                "batch_size": int(getattr(args, "solvar_batch_size", 200)),
+                "learning_rate": float(getattr(args, "solvar_learning_rate", 1e-4)),
+                "batch_size": int(getattr(args, "solvar_batch_size", 1024)),
                 "warm_start_n_pcs": solvar_result["warm_start_n_pcs"],
                 "mask_projection": bool(getattr(args, "solvar_mask_projection", True)),
                 "slicing_upsampling": int(getattr(args, "solvar_slicing_upsampling", 1)),
